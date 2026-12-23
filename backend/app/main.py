@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 from contextlib import asynccontextmanager
 from pathlib import Path
 
@@ -8,15 +9,35 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 
+from app import db as db_mod
 from app.config import settings
 from app.db import init_db
-from app.routers import auth_legal, cluster, connectors, governance, knowledge, runtime, studio
+from app.routers import auth_legal, cluster, connectors, governance, infra, it_portal, knowledge, owner, runtime, studio
+from app.services.cluster_service import sweep_all_orgs_once
+
+
+async def _background_cluster_sweeper() -> None:
+    while True:
+        try:
+            await asyncio.sleep(10)
+            async with db_mod.AsyncSessionLocal() as session:
+                await sweep_all_orgs_once(session)
+        except asyncio.CancelledError:
+            break
+        except Exception:
+            # Never crash the background sweeper loop on transient DB locks
+            pass
 
 
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
     await init_db()
-    yield
+    sweeper_task = asyncio.create_task(_background_cluster_sweeper())
+    try:
+        yield
+    finally:
+        sweeper_task.cancel()
+        await asyncio.gather(sweeper_task, return_exceptions=True)
 
 
 app = FastAPI(
@@ -40,6 +61,9 @@ app.include_router(knowledge.router)
 app.include_router(studio.router)
 app.include_router(runtime.router)
 app.include_router(governance.router)
+app.include_router(it_portal.router)
+app.include_router(infra.router)
+app.include_router(owner.router)
 
 
 @app.get("/api/health")
@@ -57,6 +81,27 @@ if frontend_dist.exists():
     assets_dir = frontend_dist / "assets"
     if assets_dir.exists():
         app.mount("/assets", StaticFiles(directory=str(assets_dir)), name="assets")
+
+    def _portal_html(filename: str) -> FileResponse:
+        target = frontend_dist / filename
+        if target.exists():
+            return FileResponse(str(target))
+        return FileResponse(str(frontend_dist / "index.html"))
+
+    @app.get("/it")
+    @app.get("/it/{subpath:path}")
+    async def serve_it_portal(subpath: str = ""):
+        return _portal_html("it.html")
+
+    @app.get("/admin")
+    @app.get("/admin/{subpath:path}")
+    async def serve_admin_portal(subpath: str = ""):
+        return _portal_html("admin.html")
+
+    @app.get("/owner")
+    @app.get("/owner/{subpath:path}")
+    async def serve_owner_portal(subpath: str = ""):
+        return _portal_html("owner.html")
 
     @app.get("/{full_path:path}")
     async def serve_spa(full_path: str):

@@ -7,6 +7,7 @@ interface Props {
   mood: JellyMood;
   moodColor: string;
   reactionKey?: number;
+  compact?: boolean;
   onPoke?: () => void;
 }
 
@@ -88,7 +89,13 @@ function getMoodPose(mood: JellyMood) {
   }
 }
 
-export function LoginJellyCharacter({ mood, moodColor, reactionKey = 0, onPoke }: Props) {
+export function LoginJellyCharacter({
+  mood,
+  moodColor,
+  reactionKey = 0,
+  compact = false,
+  onPoke,
+}: Props) {
   const containerRef = useRef<HTMLDivElement>(null);
   const moodRef = useRef<JellyMood>(mood);
   const colorRef = useRef<string>(moodColor);
@@ -516,7 +523,13 @@ export function LoginJellyCharacter({ mood, moodColor, reactionKey = 0, onPoke }
   }
 
   return (
-    <div className="relative w-full h-[260px] sm:h-[310px] select-none">
+    <div
+      className={`relative w-full select-none ${
+        compact
+          ? "h-[104px] sm:h-[165px] lg:h-[210px] xl:h-[245px]"
+          : "h-[260px] sm:h-[310px]"
+      }`}
+    >
       {/* Expressive Ambient Mood Background Cues */}
       <div className="pointer-events-none absolute inset-0 overflow-hidden rounded-[36px]">
         <AnimatePresence mode="wait">

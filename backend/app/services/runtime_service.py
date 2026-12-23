@@ -23,6 +23,7 @@ from app.models import (
     ApprovalRequest,
     DistributedTask,
     ITSecurityReport,
+    KnowledgeFile,
     Organization,
     User,
     WorkerNode,
@@ -105,7 +106,10 @@ def _pick_auto_sql_for_query(query: str, tables: list[dict[str, Any]]) -> str | 
 
 
 def _run_local_ml_anomaly(
-    tables: list[dict[str, Any]], org_id: str, department_id: str
+    tables: list[dict[str, Any]],
+    org_id: str,
+    department_id: str,
+    agent_id: str | None = None,
 ) -> dict[str, Any] | None:
     if not tables:
         return None
@@ -119,6 +123,7 @@ def _run_local_ml_anomaly(
         department_id=department_id,
         sql=f'SELECT * FROM "{tbl["table_name"]}" LIMIT 200',
         max_rows=200,
+        agent_id=agent_id,
     )
     values = []
     for idx, r in enumerate(res["rows"]):
@@ -252,8 +257,22 @@ async def execute_agent_run(
     extra_context: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     spec = version.spec_json
+    if not agent.is_available:
+        raise HTTPException(
+            status_code=403,
+            detail="This agent is currently paused by its owner and unavailable to run.",
+        )
+
+    allowed_roles = set(agent.allowed_roles_json or [])
+    if allowed_roles and user.role not in allowed_roles:
+        raise HTTPException(
+            status_code=403,
+            detail="Access denied: your user role is not in this agent's allowed audience.",
+        )
+
     if user.role not in {"Org_Admin", "IT_Security_Officer", "Auditor"} and user.department_id:
-        if user.department_id != agent.department_id:
+        allowed_depts = {agent.department_id, *(agent.allowed_department_ids_json or [])}
+        if user.department_id not in allowed_depts:
             raise HTTPException(
                 status_code=403,
                 detail="Department isolation denied: user cannot run agents belonging to another department",
@@ -269,7 +288,7 @@ async def execute_agent_run(
             status="failed",
             input_json={"query": query, "extra_context": extra_context or {}},
             output_json={
-                "answer": "Blocked by SovereignForge Policy Guardrails.",
+                "answer": "Blocked by AgentsAtMe Policy Guardrails.",
                 "blocked": True,
                 "reasons": guardrail_flags,
             },
@@ -321,7 +340,68 @@ async def execute_agent_run(
     needs_approval = bool(spec.get("require_human_approval", False))
     worker_timeout = float((extra_context or {}).get("worker_timeout_s", 3.5))
 
-    tables = list_department_tables(org.id, agent.department_id)
+    agent_own_files = list(
+        (
+            await db.execute(
+                select(KnowledgeFile).where(
+                    KnowledgeFile.org_id == org.id,
+                    KnowledgeFile.agent_id == agent.id,
+                )
+            )
+        ).scalars().all()
+    )
+    own_file_ids = [f.id for f in agent_own_files]
+    explicit_file_ids = [fid for fid in (spec.get("knowledge_file_ids") or []) if fid not in own_file_ids]
+    is_isolated = bool(spec.get("isolated_knowledge", False) or own_file_ids or explicit_file_ids)
+    scoped_file_ids: list[str] | None = (
+        list(dict.fromkeys([*own_file_ids, *explicit_file_ids])) if is_isolated else None
+    )
+
+    # Determine isolated DuckDB store: agent-specific spreadsheets live in agent_<agent_id>.duckdb;
+    # legacy department spreadsheets without agent_id fall back only when agent is not isolated.
+    agent_tables = list_department_tables(org.id, agent.department_id, agent_id=agent.id)
+    if agent_tables:
+        tables = agent_tables
+        duckdb_agent_scope: str | None = agent.id
+    elif is_isolated:
+        if explicit_file_ids:
+            exp_files = list(
+                (
+                    await db.execute(
+                        select(KnowledgeFile).where(
+                            KnowledgeFile.org_id == org.id,
+                            KnowledgeFile.id.in_(explicit_file_ids),
+                        )
+                    )
+                ).scalars().all()
+            )
+            allowed_tbl_names = {f.duckdb_table for f in exp_files if f.duckdb_table}
+            dept_tables = list_department_tables(org.id, agent.department_id, agent_id=None)
+            tables = [t for t in dept_tables if t["table_name"] in allowed_tbl_names]
+        else:
+            tables = []
+        duckdb_agent_scope = None
+    else:
+        unassigned_tbls = {
+            row[0]
+            for row in (
+                await db.execute(
+                    select(KnowledgeFile.duckdb_table).where(
+                        KnowledgeFile.org_id == org.id,
+                        KnowledgeFile.department_id == agent.department_id,
+                        KnowledgeFile.agent_id.is_(None),
+                        KnowledgeFile.duckdb_table.is_not(None),
+                    )
+                )
+            ).all()
+        }
+        dept_tables = list_department_tables(org.id, agent.department_id, agent_id=None)
+        tables = (
+            [t for t in dept_tables if t["table_name"] in unassigned_tbls]
+            if unassigned_tbls
+            else []
+        )
+        duckdb_agent_scope = None
 
     async def _run_rag() -> None:
         nonlocal rag_hits
@@ -333,7 +413,9 @@ async def execute_agent_run(
             department_id=agent.department_id,
             query=query,
             top_k=5,
-            allowed_file_ids=spec.get("knowledge_file_ids") or None,
+            allowed_file_ids=scoped_file_ids,
+            agent_id=agent.id if own_file_ids else None,
+            unassigned_only=not is_isolated,
         )
         for hit in rag_hits:
             citations.append(
@@ -360,6 +442,7 @@ async def execute_agent_run(
                 org_id=org.id,
                 department_id=agent.department_id,
                 sql=sql_to_run,
+                agent_id=duckdb_agent_scope,
             )
             citations.append(
                 {
@@ -388,6 +471,7 @@ async def execute_agent_run(
                 department_id=agent.department_id,
                 sql=f'SELECT * FROM "{tbl["table_name"]}" LIMIT 200',
                 max_rows=200,
+                agent_id=duckdb_agent_scope,
             )["rows"]
             w_res, w_id = await _dispatch_and_await_worker_task(
                 db,
@@ -396,7 +480,13 @@ async def execute_agent_run(
                     task_type="ML_TRAIN_PREDICT",
                     priority=8,
                     min_ram_gb=0.25,
-                    payload={"table_name": tbl["table_name"], "target_column": num_cols[0], "rows": raw_rows},
+                    payload={
+                        "agent_id": agent.id,
+                        "department_id": agent.department_id,
+                        "table_name": tbl["table_name"],
+                        "target_column": num_cols[0],
+                        "rows": raw_rows,
+                    },
                 ),
                 timeout_seconds=worker_timeout,
             )
@@ -414,7 +504,9 @@ async def execute_agent_run(
                 evidence_blocks.append(f"[LAN Worker ML Scan] {json.dumps(ml_result)}")
                 return f"lan_worker:{w_id[:8]}"
 
-        ml_result = _run_local_ml_anomaly(tables, org.id, agent.department_id)
+        ml_result = _run_local_ml_anomaly(
+            tables, org.id, agent.department_id, agent_id=duckdb_agent_scope
+        )
         if ml_result:
             evidence_blocks.append(f"[Local ML Anomaly Scan] {json.dumps(ml_result)}")
             return "master_local"
@@ -450,7 +542,12 @@ async def execute_agent_run(
                     priority=9,
                     min_ram_gb=1.0,
                     requires_ollama=True,
-                    payload={"model": preferred_model, "prompt": prompt},
+                    payload={
+                        "agent_id": agent.id,
+                        "department_id": agent.department_id,
+                        "model": preferred_model,
+                        "prompt": prompt,
+                    },
                 ),
                 timeout_seconds=worker_timeout,
             )
@@ -506,6 +603,9 @@ async def execute_agent_run(
         elif ntype == "policy_guardrail":
             detail = "zero_egress & rbac verified"
         elif ntype == "llm_reasoner":
+            await _run_rag()
+            await _run_duckdb()
+            await _run_ml()
             detail = await _run_llm()
         elif ntype == "approval_gate":
             needs_approval = True
@@ -527,7 +627,8 @@ async def execute_agent_run(
     await _run_rag()
     await _run_duckdb()
     await _run_ml()
-    if not answer_text:
+    if (not answer_text) or (inference_mode == "strict_citation_fallback" and evidence_blocks):
+        answer_text = ""
         await _run_llm()
 
     run_status = "awaiting_approval" if needs_approval else "completed"
@@ -606,6 +707,8 @@ async def run_it_security_audit(
     user: User,
     agent: AgentDefinition,
     version: AgentVersion,
+    builder_note: str = "",
+    assigned_to_user_id: str | None = None,
 ) -> ITSecurityReport:
     spec = version.spec_json
     checks: list[dict[str, Any]] = []
@@ -679,6 +782,8 @@ async def run_it_security_audit(
         agent_id=agent.id,
         version_id=version.id,
         requested_by=user.id,
+        assigned_to_user_id=assigned_to_user_id,
+        builder_note=builder_note.strip(),
         overall_passed=overall_passed,
         checks_json=checks,
         probe_results_json=probe_results,

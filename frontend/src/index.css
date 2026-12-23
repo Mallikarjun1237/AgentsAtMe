@@ -3,8 +3,8 @@
 
 body {
   font-family: "Plus Jakarta Sans", "Segoe UI", Inter, ui-sans-serif, system-ui, -apple-system, sans-serif;
-  background-color: #faf8f5;
-  color: #1c1635;
+  background-color: #f9f8fb;
+  color: #18141f;
 }
 
 .react-flow__node {
@@ -13,22 +13,521 @@ body {
 
 .react-flow__controls {
   background: #ffffff;
-  border: 1px solid #dfd8f2;
+  border: 1px solid #e3dafb;
   border-radius: 12px;
   overflow: hidden;
-  box-shadow: 0 2px 8px rgba(91, 63, 217, 0.08);
+  box-shadow: 0 2px 8px rgba(124, 58, 237, 0.08);
 }
 
 .react-flow__controls-button {
   background: #ffffff;
-  color: #3f2b96;
-  border-bottom: 1px solid #efeaff;
+  color: #6d28d9;
+  border-bottom: 1px solid #f3eeff;
 }
 
 .react-flow__controls-button:hover {
-  background: #f4f0ff;
+  background: #f5f3ff;
 }
 
 .react-flow__controls-button svg {
-  fill: #3f2b96;
+  fill: #6d28d9;
+}
+
+/* =========================================================
+   Subtle Architectural Dot-Matrix Backdrop (Light & Dark)
+   ========================================================= */
+.workspace-dot-grid {
+  background-color: #f9f8fb;
+  background-image: radial-gradient(circle, rgba(24, 20, 31, 0.095) 1.05px, transparent 1.05px);
+  background-size: 22px 22px;
+}
+
+html.dark .workspace-dot-grid {
+  background-color: #09090b;
+  background-image: radial-gradient(circle, rgba(255, 255, 255, 0.075) 1px, transparent 1px);
+  background-size: 22px 22px;
+}
+
+/* =========================================================
+   Sun-Ray Center-Point View Transition + Corona Burst
+   ========================================================= */
+::view-transition-old(root),
+::view-transition-new(root) {
+  animation: none;
+  mix-blend-mode: normal;
+}
+
+::view-transition-old(root) {
+  z-index: 1;
+}
+
+::view-transition-new(root) {
+  z-index: 2;
+}
+
+@keyframes sun-ray-corona-expand {
+  0% {
+    opacity: 0.92;
+    transform: translate(-50%, -50%) scale(0.06) rotate(0deg);
+  }
+  55% {
+    opacity: 0.55;
+  }
+  100% {
+    opacity: 0;
+    transform: translate(-50%, -50%) scale(1.25) rotate(24deg);
+  }
+}
+
+.sun-ray-corona {
+  animation: sun-ray-corona-expand 680ms cubic-bezier(0.22, 1, 0.36, 1) forwards;
+}
+
+/* =========================================================
+   Light Mode Palette Refinement — Pure Purple + Zero Blue,
+   Zero Brown (keeps exact clean light aesthetic)
+   ========================================================= */
+@layer utilities {
+  :root:not(.dark) .bg-\[\#FAF8F5\] {
+    background-color: #f9f8fb;
+  }
+
+  :root:not(.dark) main .bg-\[\#FAF8F5\],
+  :root:not(.dark) .bg-white .bg-\[\#FAF8F5\] {
+    background-color: #f6f4fa;
+  }
+
+  :root:not(.dark) .bg-\[\#EFEAFF\] {
+    background-color: #f3eeff;
+  }
+
+  :root:not(.dark) .bg-\[\#E4DCFF\],
+  :root:not(.dark) .hover\:bg-\[\#E4DCFF\]:hover {
+    background-color: #e9e0ff;
+  }
+
+  :root:not(.dark) .hover\:bg-\[\#EFEAFF\]:hover,
+  :root:not(.dark) .hover\:bg-\[\#F4F0FF\]:hover,
+  :root:not(.dark) .hover\:bg-\[\#F7F4FF\]:hover {
+    background-color: #eee7ff;
+  }
+
+  :root:not(.dark) .bg-\[\#5B3FD9\],
+  :root:not(.dark) .hover\:bg-\[\#5B3FD9\]:hover,
+  :root:not(.dark) .group:hover .group-hover\:bg-\[\#5B3FD9\] {
+    background-color: #7c3aed;
+  }
+
+  :root:not(.dark) .hover\:bg-\[\#4A30B8\]:hover {
+    background-color: #6d28d9;
+  }
+
+  :root:not(.dark) .border-\[\#5B3FD9\],
+  :root:not(.dark) .hover\:border-\[\#5B3FD9\]:hover,
+  :root:not(.dark) .focus\:border-\[\#5B3FD9\]:focus {
+    border-color: #7c3aed;
+  }
+
+  :root:not(.dark) .text-\[\#5B3FD9\] {
+    color: #7c3aed;
+  }
+
+  :root:not(.dark) .text-\[\#3F2B96\],
+  :root:not(.dark) .text-\[\#4A30B8\],
+  :root:not(.dark) .text-\[\#463B70\] {
+    color: #5521b5;
+  }
+
+  :root:not(.dark) .text-\[\#1C1635\] {
+    color: #18141f;
+  }
+
+  :root:not(.dark) .text-\[\#5F5A75\],
+  :root:not(.dark) .text-\[\#6B618F\] {
+    color: #5b556b;
+  }
+
+  :root:not(.dark) .text-\[\#7E769B\] {
+    color: #767089;
+  }
+
+  :root:not(.dark) .border-\[\#DDD3FF\] {
+    border-color: #e3dafb;
+  }
+
+  :root:not(.dark) .border-\[\#E5E0EE\],
+  :root:not(.dark) .border-\[\#F0ECF8\] {
+    border-color: #e7e3ef;
+  }
+
+  /* Replace muddy brown text (#7D2B12 / #C8461E) with crisp coral-vermilion */
+  :root:not(.dark) .bg-\[\#FFF0EA\],
+  :root:not(.dark) .bg-\[\#FFF5F1\] {
+    background-color: #fff3ef;
+  }
+
+  :root:not(.dark) .text-\[\#7D2B12\],
+  :root:not(.dark) .text-\[\#C8461E\] {
+    color: #df4d29;
+  }
+}
+
+/* =========================================================
+   Dark Mode Theme (Inspired by dsakaro.site/dashboard/analytics)
+   Matte obsidian/carbon blacks + stepped contrast — ZERO blue,
+   ZERO brown, clean off-white text, soft coral & violet highlights.
+   ========================================================= */
+html.dark {
+  color-scheme: dark;
+}
+
+html.dark body {
+  background-color: #09090b;
+  color: #f4f4f6;
+}
+
+html.dark ::placeholder {
+  color: #7c7c88;
+}
+
+html.dark select option {
+  background-color: #141418;
+  color: #f4f4f6;
+}
+
+@layer utilities {
+  /* Stepped Matte Carbon Surfaces */
+  html.dark .bg-\[\#FAF8F5\] {
+    background-color: #09090b;
+  }
+
+  html.dark aside.bg-\[\#EFEAFF\] {
+    background-color: #0f0f12;
+    border-color: #202026;
+  }
+
+  html.dark main .bg-\[\#FAF8F5\],
+  html.dark header .bg-\[\#FAF8F5\],
+  html.dark .bg-white .bg-\[\#FAF8F5\],
+  html.dark input.bg-\[\#FAF8F5\],
+  html.dark select.bg-\[\#FAF8F5\],
+  html.dark textarea.bg-\[\#FAF8F5\] {
+    background-color: #18181d;
+  }
+
+  html.dark .bg-white {
+    background-color: #121216;
+  }
+
+  html.dark .bg-white\/95 {
+    background-color: rgba(18, 18, 22, 0.96);
+  }
+
+  html.dark .bg-white\/90 {
+    background-color: rgba(16, 16, 20, 0.92);
+  }
+
+  html.dark .bg-white\/80 {
+    background-color: rgba(20, 20, 25, 0.9);
+  }
+
+  html.dark .bg-white\/70 {
+    background-color: rgba(22, 22, 28, 0.88);
+  }
+
+  html.dark .focus\:bg-white:focus {
+    background-color: #1f1f27;
+  }
+
+  html.dark .bg-\[\#FAF8FF\],
+  html.dark .bg-\[\#F4F0FF\],
+  html.dark .bg-\[\#F7F4FF\] {
+    background-color: #18181f;
+  }
+
+  html.dark .bg-\[\#EFEAFF\],
+  html.dark .bg-\[\#EFEAFF\]\/55 {
+    background-color: #1b1b22;
+  }
+
+  html.dark .bg-\[\#E4DCFF\] {
+    background-color: #24242d;
+  }
+
+  /* Warm dark charcoal with subtle coral tint — ZERO brown */
+  html.dark .bg-\[\#FFF0EA\],
+  html.dark .bg-\[\#FFF5F1\] {
+    background-color: #18181e;
+  }
+
+  /* Hover Layers */
+  html.dark .hover\:bg-white:hover,
+  html.dark .hover\:bg-\[\#FAF8F5\]:hover {
+    background-color: #1f1f27;
+  }
+
+  html.dark .hover\:bg-\[\#EFEAFF\]:hover,
+  html.dark .hover\:bg-\[\#F4F0FF\]:hover,
+  html.dark .hover\:bg-\[\#F7F4FF\]:hover,
+  html.dark .hover\:bg-\[\#E4DCFF\]:hover,
+  html.dark .hover\:bg-\[\#EFEAFF\]\/60:hover {
+    background-color: #23232c;
+  }
+
+  html.dark .hover\:bg-\[\#FFE3D7\]:hover {
+    background-color: #242126;
+  }
+
+  html.dark .bg-\[\#5B3FD9\],
+  html.dark .hover\:bg-\[\#5B3FD9\]:hover,
+  html.dark .group:hover .group-hover\:bg-\[\#5B3FD9\] {
+    background-color: #7c3aed;
+  }
+
+  html.dark .hover\:bg-\[\#4A30B8\]:hover {
+    background-color: #6d28d9;
+  }
+
+  /* Sidebar Active Item matches neutral elevated charcoal + crisp white label */
+  html.dark aside nav button.bg-\[\#5B3FD9\] {
+    background-color: #202028;
+    border: 1px solid #30303b;
+    box-shadow: inset 3px 0 0 #ff7d5c;
+  }
+
+  /* Dedicated New Agent CTA in dark sidebar — crisp matte slate with coral accent (no muddy brown) */
+  html.dark .sidebar-new-agent-idle {
+    background-color: #1a1a20;
+    border-color: #2e292b;
+    color: #ff9578;
+  }
+
+  html.dark .sidebar-new-agent-idle:hover {
+    background-color: #232229;
+    border-color: #ff7d5c;
+    color: #ffffff;
+  }
+
+  html.dark .hover\:bg-red-600:hover {
+    background-color: #dc2626;
+  }
+
+  html.dark .hover\:border-red-600:hover {
+    border-color: #dc2626;
+  }
+
+  html.dark .hover\:bg-emerald-50:hover {
+    background-color: rgba(16, 185, 129, 0.2);
+  }
+
+  html.dark .hover\:bg-amber-50:hover {
+    background-color: rgba(245, 158, 11, 0.2);
+  }
+
+  html.dark .hover\:border-\[\#5B3FD9\]:hover {
+    border-color: #a78bfa;
+  }
+
+  html.dark .hover\:border-\[\#FF6B3D\]:hover {
+    border-color: #ff7d5c;
+  }
+
+  /* Crisp Neutral & Semantic Text — Zero Blue, High Contrast */
+  html.dark .text-\[\#1C1635\] {
+    color: #f4f4f6;
+  }
+
+  html.dark .text-\[\#2D2745\],
+  html.dark .text-\[\#342A57\],
+  html.dark .text-\[\#3F2B96\],
+  html.dark .text-\[\#463B70\],
+  html.dark .text-\[\#4A30B8\] {
+    color: #d4d4dc;
+  }
+
+  html.dark .text-\[\#5B3FD9\],
+  html.dark .text-\[\#5B4F82\] {
+    color: #c4b5fd;
+  }
+
+  html.dark .text-\[\#5F5A75\],
+  html.dark .text-\[\#6B618F\] {
+    color: #a1a1ad;
+  }
+
+  html.dark .text-\[\#7E769B\] {
+    color: #82828f;
+  }
+
+  html.dark .text-\[\#C8461E\],
+  html.dark .text-\[\#7D2B12\] {
+    color: #ff9a7f;
+  }
+
+  html.dark .text-\[\#FF6B3D\] {
+    color: #ff8261;
+  }
+
+  html.dark .hover\:text-\[\#1C1635\]:hover {
+    color: #ffffff;
+  }
+
+  html.dark .hover\:text-\[\#5B3FD9\]:hover {
+    color: #ddd6fe;
+  }
+
+  html.dark .hover\:text-amber-800:hover {
+    color: #fcd34d;
+  }
+
+  html.dark .hover\:text-emerald-700:hover {
+    color: #6ee7b7;
+  }
+
+  html.dark .hover\:text-white:hover,
+  html.dark .group:hover .group-hover\:text-white {
+    color: #ffffff;
+  }
+
+  /* Hairline Neutral Charcoal Borders */
+  html.dark .border-\[\#E5E0EE\],
+  html.dark .border-\[\#F0ECF8\] {
+    border-color: #24242c;
+  }
+
+  html.dark .divide-\[\#F0ECF8\] > :not(:first-child) {
+    border-color: #24242c;
+  }
+
+  html.dark .border-\[\#DDD3FF\] {
+    border-color: #2c2c35;
+  }
+
+  html.dark .border-\[\#B4A7EB\] {
+    border-color: #464655;
+  }
+
+  html.dark .border-\[\#FFD1C2\] {
+    border-color: #462f2c;
+  }
+
+  html.dark .border-white {
+    border-color: #2c2c35;
+  }
+
+  html.dark input:disabled,
+  html.dark select:disabled,
+  html.dark textarea:disabled {
+    opacity: 0.9;
+    color: #d4d4dc;
+  }
+
+  /* Semantic Status Badges */
+  html.dark .bg-emerald-50,
+  html.dark .bg-\[\#ECFDF5\] {
+    background-color: rgba(16, 185, 129, 0.14);
+  }
+  html.dark .text-emerald-700,
+  html.dark .text-emerald-800,
+  html.dark .text-\[\#047857\] {
+    color: #6ee7b7;
+  }
+  html.dark .border-emerald-200,
+  html.dark .border-\[\#A7F3D0\] {
+    border-color: rgba(52, 211, 153, 0.28);
+  }
+
+  html.dark .bg-amber-50,
+  html.dark .bg-\[\#FFF6EB\] {
+    background-color: rgba(245, 158, 11, 0.12);
+  }
+  html.dark .text-amber-700,
+  html.dark .text-amber-800,
+  html.dark .text-\[\#9A3412\] {
+    color: #fcd34d;
+  }
+  html.dark .border-amber-200,
+  html.dark .border-\[\#FED7AA\] {
+    border-color: rgba(251, 191, 36, 0.28);
+  }
+
+  html.dark .bg-red-50 {
+    background-color: rgba(239, 68, 68, 0.12);
+  }
+  html.dark .text-red-600,
+  html.dark .text-red-700 {
+    color: #fca5a5;
+  }
+  html.dark .border-red-200 {
+    border-color: rgba(248, 113, 113, 0.28);
+  }
+}
+
+@keyframes login-feature-cycle {
+  0%,
+  100% {
+    opacity: 0.72;
+    transform: translateX(0px);
+  }
+  18%,
+  30% {
+    opacity: 1;
+    transform: translateX(3px);
+  }
+}
+
+.login-feature-item {
+  animation: login-feature-cycle 9s ease-in-out infinite;
+}
+
+/* ReactFlow Controls & Nodes in Dark Neutral Carbon Mode */
+html.dark .react-flow__controls {
+  background: #141418;
+  border-color: #2c2c35;
+}
+
+html.dark .react-flow__controls-button {
+  background: #141418;
+  color: #e4e4e7;
+  border-bottom-color: #24242c;
+}
+
+html.dark .react-flow__controls-button:hover {
+  background: #202028;
+}
+
+html.dark .react-flow__controls-button svg {
+  fill: #e4e4e7;
+}
+
+.af-node-trigger {
+  background: #fff4f1;
+  color: #18141f;
+  border: 2px solid #ff6b4a;
+}
+.af-node-data {
+  background: #ecfdf5;
+  color: #18141f;
+  border: 2px solid #10b981;
+}
+.af-node-ai {
+  background: #f5f3ff;
+  color: #18141f;
+  border: 2px solid #7c3aed;
+}
+
+html.dark .af-node-trigger {
+  background: #1a1617;
+  color: #fff2ee;
+  border-color: #ff7d5c;
+}
+html.dark .af-node-data {
+  background: #121b18;
+  color: #e6fff6;
+  border-color: #34d399;
+}
+html.dark .af-node-ai {
+  background: #181620;
+  color: #f4f4f6;
+  border-color: #a78bfa;
 }

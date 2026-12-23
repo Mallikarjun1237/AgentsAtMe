@@ -30,6 +30,18 @@ router = APIRouter(prefix="/api/cluster", tags=["lan-cluster"])
 
 
 def _worker_dict(w: WorkerNode) -> dict:
+    admin_disabled = bool(getattr(w, "admin_disabled", False))
+    if admin_disabled:
+        reachability = "quarantined"
+    elif w.status == "offline":
+        reachability = "out_of_reach"
+    elif w.status == "draining":
+        reachability = "draining"
+    elif w.idle_only and w.is_busy_user:
+        reachability = "busy_user"
+    else:
+        reachability = "reachable"
+
     return {
         "id": w.id,
         "node_name": w.node_name,
@@ -49,6 +61,14 @@ def _worker_dict(w: WorkerNode) -> dict:
         "status": w.status,
         "idle_only": w.idle_only,
         "is_busy_user": w.is_busy_user,
+        "admin_disabled": admin_disabled,
+        "agent_access_mode": getattr(w, "agent_access_mode", "all") or "all",
+        "agent_policy_ids": list(getattr(w, "agent_policy_ids_json", []) or []),
+        "allowed_department_ids": list(getattr(w, "allowed_department_ids_json", []) or []),
+        "min_free_ram_reserve_gb": float(getattr(w, "min_free_ram_reserve_gb", 0.0) or 0.0),
+        "max_concurrent_tasks": int(getattr(w, "max_concurrent_tasks", 1) or 1),
+        "notes": getattr(w, "notes", "") or "",
+        "reachability": reachability,
         "last_heartbeat_at": w.last_heartbeat_at,
     }
 
@@ -105,7 +125,16 @@ async def worker_heartbeat(
 ):
     worker = await authenticate_worker(db, worker_id=x_worker_id, worker_secret=x_worker_secret)
     updated = await record_worker_heartbeat(db, worker=worker, req=req)
-    return {"status": updated.status, "node_name": updated.node_name}
+    return {
+        "status": updated.status,
+        "node_name": updated.node_name,
+        "desired_config": {
+            "admin_disabled": bool(getattr(updated, "admin_disabled", False)),
+            "idle_only": updated.idle_only,
+            "capabilities": list(updated.capabilities_json or []),
+            "min_free_ram_reserve_gb": float(getattr(updated, "min_free_ram_reserve_gb", 0.0) or 0.0),
+        },
+    }
 
 
 @router.post("/tasks/pull")

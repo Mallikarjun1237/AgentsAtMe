@@ -240,6 +240,16 @@ async def create_or_publish_agent(
         agent.name = req.spec.name
         agent.description = req.spec.description
         agent.department_id = req.spec.department_id
+        if req.purpose is not None:
+            agent.purpose = req.purpose
+        elif not agent.purpose and req.spec.description:
+            agent.purpose = req.spec.description
+        if req.is_available is not None:
+            agent.is_available = req.is_available
+        if req.allowed_roles is not None:
+            agent.allowed_roles_json = req.allowed_roles
+        if req.allowed_department_ids is not None:
+            agent.allowed_department_ids_json = req.allowed_department_ids
     else:
         await enforce_agent_quota(db, org)
         agent = AgentDefinition(
@@ -248,6 +258,14 @@ async def create_or_publish_agent(
             name=req.spec.name,
             slug=_slugify(req.spec.name),
             description=req.spec.description,
+            purpose=req.purpose if req.purpose is not None else req.spec.description,
+            is_available=True if req.is_available is None else req.is_available,
+            allowed_roles_json=(
+                req.allowed_roles
+                if req.allowed_roles is not None
+                else ["Org_Admin", "Agent_Builder", "Department_Operator", "IT_Security_Officer", "Auditor"]
+            ),
+            allowed_department_ids_json=req.allowed_department_ids or [],
             template_id=req.template_id,
             created_by=user.id,
             status="draft",

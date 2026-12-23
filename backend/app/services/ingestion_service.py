@@ -133,21 +133,29 @@ async def ingest_uploaded_file(
     department_id: str,
     filename: str,
     content: bytes,
+    agent_id: str | None = None,
 ) -> dict[str, Any]:
     file_hash = sha256_bytes(content)
-    existing_res = await db.execute(
-        select(KnowledgeFile).where(
-            KnowledgeFile.org_id == org.id,
-            KnowledgeFile.department_id == department_id,
-            KnowledgeFile.sha256_hash == file_hash,
-        )
+    dup_stmt = select(KnowledgeFile).where(
+        KnowledgeFile.org_id == org.id,
+        KnowledgeFile.department_id == department_id,
+        KnowledgeFile.sha256_hash == file_hash,
     )
+    if agent_id:
+        dup_stmt = dup_stmt.where(KnowledgeFile.agent_id == agent_id)
+    else:
+        dup_stmt = dup_stmt.where(KnowledgeFile.agent_id.is_(None))
+    existing_res = await db.execute(dup_stmt)
     existing = existing_res.scalar_one_or_none()
     if existing is not None:
         return {"deduplicated": True, "file": existing}
 
     ext = Path(filename).suffix.lower()
-    target_dir = settings.resolved_uploads_dir / org.id / department_id
+    target_dir = (
+        settings.resolved_uploads_dir / org.id / "agents" / agent_id
+        if agent_id
+        else settings.resolved_uploads_dir / org.id / department_id
+    )
     target_dir.mkdir(parents=True, exist_ok=True)
     safe_name = re.sub(r"[^a-zA-Z0-9._-]+", "_", Path(filename).name)
     disk_path = target_dir / f"{file_hash[:12]}_{safe_name}"
@@ -159,10 +167,12 @@ async def ingest_uploaded_file(
             department_id=department_id,
             filename=filename,
             content=content,
+            agent_id=agent_id,
         )
         kf = KnowledgeFile(
             org_id=org.id,
             department_id=department_id,
+            agent_id=agent_id,
             filename=filename,
             file_type=ext.lstrip("."),
             file_size_bytes=len(content),
@@ -183,6 +193,7 @@ async def ingest_uploaded_file(
         kf = KnowledgeFile(
             org_id=org.id,
             department_id=department_id,
+            agent_id=agent_id,
             filename=filename,
             file_type=ext.lstrip(".") or "txt",
             file_size_bytes=len(content),
@@ -200,6 +211,7 @@ async def ingest_uploaded_file(
                     file_id=kf.id,
                     org_id=org.id,
                     department_id=department_id,
+                    agent_id=agent_id,
                     chunk_index=ch["chunk_index"],
                     page_number=ch["page_number"],
                     parent_section=ch["parent_section"],
@@ -218,6 +230,7 @@ async def ingest_uploaded_file(
         details={
             "filename": kf.filename,
             "department_id": department_id,
+            "agent_id": agent_id,
             "sha256": file_hash,
             "duckdb_table": kf.duckdb_table,
             "chunk_count": kf.chunk_count,
@@ -238,17 +251,29 @@ async def hybrid_search(
     query: str,
     top_k: int = 5,
     allowed_file_ids: list[str] | None = None,
+    agent_id: str | None = None,
+    unassigned_only: bool = False,
 ) -> list[dict[str, Any]]:
     stmt = (
         select(KnowledgeChunk, KnowledgeFile.filename)
         .join(KnowledgeFile, KnowledgeChunk.file_id == KnowledgeFile.id)
         .where(
             KnowledgeChunk.org_id == org_id,
-            KnowledgeChunk.department_id == department_id,
         )
     )
-    if allowed_file_ids:
+    if allowed_file_ids is not None:
+        if not allowed_file_ids:
+            return []
         stmt = stmt.where(KnowledgeChunk.file_id.in_(allowed_file_ids))
+    elif agent_id is not None:
+        stmt = stmt.where(KnowledgeChunk.agent_id == agent_id)
+    elif unassigned_only:
+        stmt = stmt.where(
+            KnowledgeChunk.department_id == department_id,
+            KnowledgeChunk.agent_id.is_(None),
+        )
+    else:
+        stmt = stmt.where(KnowledgeChunk.department_id == department_id)
 
     rows = (await db.execute(stmt)).all()
     if not rows:
@@ -296,6 +321,7 @@ async def start_distributed_ingestion(
     filename: str,
     content: bytes,
     pages_per_batch: int = 2,
+    agent_id: str | None = None,
 ) -> dict[str, Any]:
     ext = Path(filename).suffix.lower()
     if ext in {".csv", ".xlsx"}:
@@ -306,6 +332,7 @@ async def start_distributed_ingestion(
             department_id=department_id,
             filename=filename,
             content=content,
+            agent_id=agent_id,
         )
         return {**res, "distributed": False, "task_ids": [], "mode": "duckdb_direct"}
 
@@ -326,23 +353,29 @@ async def start_distributed_ingestion(
             department_id=department_id,
             filename=filename,
             content=content,
+            agent_id=agent_id,
         )
         return {**res, "distributed": False, "task_ids": [], "mode": "local_master_fallback"}
 
     file_hash = sha256_bytes(content)
-    existing = (
-        await db.execute(
-            select(KnowledgeFile).where(
-                KnowledgeFile.org_id == org.id,
-                KnowledgeFile.department_id == department_id,
-                KnowledgeFile.sha256_hash == file_hash,
-            )
-        )
-    ).scalar_one_or_none()
+    dup_stmt = select(KnowledgeFile).where(
+        KnowledgeFile.org_id == org.id,
+        KnowledgeFile.department_id == department_id,
+        KnowledgeFile.sha256_hash == file_hash,
+    )
+    if agent_id:
+        dup_stmt = dup_stmt.where(KnowledgeFile.agent_id == agent_id)
+    else:
+        dup_stmt = dup_stmt.where(KnowledgeFile.agent_id.is_(None))
+    existing = (await db.execute(dup_stmt)).scalar_one_or_none()
     if existing is not None:
         return {"deduplicated": True, "file": existing, "distributed": False, "task_ids": [], "mode": "deduplicated"}
 
-    target_dir = settings.resolved_uploads_dir / org.id / department_id
+    target_dir = (
+        settings.resolved_uploads_dir / org.id / "agents" / agent_id
+        if agent_id
+        else settings.resolved_uploads_dir / org.id / department_id
+    )
     target_dir.mkdir(parents=True, exist_ok=True)
     safe_name = re.sub(r"[^a-zA-Z0-9._-]+", "_", Path(filename).name)
     disk_path = target_dir / f"{file_hash[:12]}_{safe_name}"
@@ -351,6 +384,7 @@ async def start_distributed_ingestion(
     kf = KnowledgeFile(
         org_id=org.id,
         department_id=department_id,
+        agent_id=agent_id,
         filename=filename,
         file_type=ext.lstrip(".") or "txt",
         file_size_bytes=len(content),
@@ -488,6 +522,7 @@ async def check_and_assemble_distributed_file(
                     file_id=kf.id,
                     org_id=org_id,
                     department_id=kf.department_id,
+                    agent_id=kf.agent_id,
                     chunk_index=ch["chunk_index"],
                     page_number=ch["page_number"],
                     parent_section=ch["parent_section"],

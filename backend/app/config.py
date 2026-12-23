@@ -21,7 +21,7 @@ class Settings(BaseSettings):
         extra="ignore",
     )
 
-    app_name: str = "SovereignForge Control Plane"
+    app_name: str = "AgentsAtMe Control Plane"
     app_version: str = "0.1.0"
     base_dir: Path = _ROOT_DIR
     data_dir: Path | None = None

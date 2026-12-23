@@ -8,6 +8,7 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator
 VALID_ROLES = {
     "Org_Admin",
     "IT_Security_Officer",
+    "Infra_Admin",
     "Agent_Builder",
     "Department_Operator",
     "Auditor",
@@ -119,6 +120,7 @@ class CreateUserRequest(BaseModel):
     role: Literal[
         "Org_Admin",
         "IT_Security_Officer",
+        "Infra_Admin",
         "Agent_Builder",
         "Department_Operator",
         "Auditor",
@@ -256,6 +258,7 @@ class AgentDSLSpec(BaseModel):
         Literal["rag_search", "duckdb_sql", "ml_anomaly", "report_generator"]
     ] = Field(default_factory=lambda: ["rag_search", "duckdb_sql"])
     knowledge_file_ids: list[str] = Field(default_factory=list)
+    isolated_knowledge: bool = False
     require_citations: bool = True
     enforce_zero_egress: bool = True
     require_human_approval: bool = False
@@ -278,6 +281,45 @@ class CreateOrPublishAgentRequest(BaseModel):
     template_id: str | None = None
     spec: AgentDSLSpec
     commit_message: str = "Initial agent configuration"
+    purpose: str | None = None
+    is_available: bool | None = None
+    allowed_roles: list[str] | None = None
+    allowed_department_ids: list[str] | None = None
+
+
+class UpdateAgentSettingsRequest(BaseModel):
+    name: str | None = Field(default=None, min_length=2, max_length=200)
+    description: str | None = None
+    purpose: str | None = None
+    is_available: bool | None = None
+    allowed_roles: list[str] | None = None
+    allowed_department_ids: list[str] | None = None
+
+
+class SubmitITReviewRequest(BaseModel):
+    builder_note: str = ""
+    assigned_to_user_id: str | None = None
+
+
+class DeleteAgentConfirmRequest(BaseModel):
+    challenge_id: str = Field(min_length=4, max_length=64)
+    code: str | None = Field(default=None, min_length=6, max_length=6)
+
+
+class WorkerPolicyUpdateRequest(BaseModel):
+    idle_only: bool | None = None
+    admin_disabled: bool | None = None
+    max_concurrent_tasks: int | None = Field(default=None, ge=1, le=16)
+    min_free_ram_reserve_gb: float | None = Field(default=None, ge=0.0, le=128.0)
+    capabilities: list[str] | None = None
+    agent_access_mode: Literal["all", "allowlist", "blocklist"] | None = None
+    agent_policy_ids: list[str] | None = None
+    allowed_department_ids: list[str] | None = None
+    notes: str | None = None
+
+
+class ITSandboxProbeRequest(BaseModel):
+    query: str = Field(min_length=1, max_length=2000)
 
 
 class RollbackAgentRequest(BaseModel):
@@ -303,11 +345,13 @@ class ITSecurityDecisionRequest(BaseModel):
 
 class SQLQueryRequest(BaseModel):
     department_id: str
+    agent_id: str | None = None
     sql: str = Field(min_length=6, max_length=4000)
 
 
 class SearchKnowledgeRequest(BaseModel):
     department_id: str
+    agent_id: str | None = None
     query: str = Field(min_length=1, max_length=1000)
     top_k: int = Field(default=5, ge=1, le=20)
 
@@ -327,3 +371,93 @@ class CreateScheduleRequest(BaseModel):
     agent_id: str
     interval_minutes: int = Field(default=60, ge=1, le=10080)
     default_query: str = Field(min_length=3, max_length=4000)
+
+
+class WorkspaceLookupRequest(BaseModel):
+    code: str = Field(min_length=3, max_length=64)
+
+
+class AccessRequestSubmitPayload(BaseModel):
+    full_name: str = Field(min_length=2, max_length=200)
+    email: str = Field(min_length=5, max_length=255)
+    password: str = Field(min_length=8, max_length=128)
+    phone: str = Field(default="", max_length=50)
+    job_title: str = Field(default="", max_length=120)
+    workspace_or_invite_code: str = Field(min_length=3, max_length=64)
+    requested_role: Literal[
+        "IT_Security_Officer",
+        "Infra_Admin",
+        "Agent_Builder",
+        "Department_Operator",
+    ] = "Department_Operator"
+    department_id: str | None = None
+    request_note: str = Field(default="", max_length=500)
+    otp_challenge_id: str = Field(min_length=8, max_length=64)
+
+    @field_validator("email")
+    @classmethod
+    def normalize_email(cls, v: str) -> str:
+        val = v.strip().lower()
+        if "@" not in val or "." not in val.split("@")[-1]:
+            raise ValueError("Invalid corporate email address")
+        return val
+
+
+class OwnerDecisionRequest(BaseModel):
+    decision: Literal["approved", "rejected"]
+    assigned_role: Literal[
+        "Org_Admin",
+        "IT_Security_Officer",
+        "Infra_Admin",
+        "Agent_Builder",
+        "Department_Operator",
+        "Auditor",
+    ] | None = None
+    department_id: str | None = None
+    decision_note: str = Field(default="", max_length=500)
+
+
+class OwnerUpdateUserRoleRequest(BaseModel):
+    role: Literal[
+        "Org_Admin",
+        "IT_Security_Officer",
+        "Infra_Admin",
+        "Agent_Builder",
+        "Department_Operator",
+        "Auditor",
+    ] | None = None
+    department_id: str | None = None
+    is_active: bool | None = None
+
+
+class OwnerInviteCreateRequest(BaseModel):
+    assigned_role: Literal[
+        "Org_Admin",
+        "IT_Security_Officer",
+        "Infra_Admin",
+        "Agent_Builder",
+        "Department_Operator",
+        "Auditor",
+    ] = "IT_Security_Officer"
+    department_id: str | None = None
+    target_email: str = Field(default="", max_length=255)
+    max_uses: int = Field(default=1, ge=1, le=50)
+    expires_hours: int = Field(default=72, ge=1, le=720)
+    require_owner_final_approval: bool = True
+
+    @field_validator("target_email")
+    @classmethod
+    def normalize_target_email(cls, v: str) -> str:
+        return v.strip().lower()
+
+
+class OwnerTransferRequest(BaseModel):
+    target_user_id: str
+    confirm_password: str = Field(min_length=8, max_length=128)
+    demote_self_to: Literal[
+        "Org_Admin",
+        "IT_Security_Officer",
+        "Infra_Admin",
+        "Agent_Builder",
+        "Department_Operator",
+    ] = "Org_Admin"

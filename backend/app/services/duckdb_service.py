@@ -29,9 +29,15 @@ def sanitize_identifier(raw: str, fallback: str = "col") -> str:
     return cleaned[:60]
 
 
-def department_duckdb_path(org_id: str, department_id: str) -> Path:
+def department_duckdb_path(
+    org_id: str,
+    department_id: str,
+    agent_id: str | None = None,
+) -> Path:
     org_dir = settings.resolved_duckdb_dir / org_id
     org_dir.mkdir(parents=True, exist_ok=True)
+    if agent_id:
+        return org_dir / f"agent_{agent_id}.duckdb"
     return org_dir / f"{department_id}.duckdb"
 
 
@@ -135,8 +141,9 @@ def ingest_spreadsheet_bytes(
     department_id: str,
     filename: str,
     content: bytes,
+    agent_id: str | None = None,
 ) -> dict[str, Any]:
-    db_path = department_duckdb_path(org_id, department_id)
+    db_path = department_duckdb_path(org_id, department_id, agent_id=agent_id)
     ext = Path(filename).suffix.lower()
     base_table = sanitize_identifier(Path(filename).stem, fallback="sheet")
 
@@ -211,11 +218,15 @@ def execute_readonly_sql(
     department_id: str,
     sql: str,
     max_rows: int = 200,
+    agent_id: str | None = None,
 ) -> dict[str, Any]:
     safe_sql = validate_readonly_sql(sql)
-    db_path = department_duckdb_path(org_id, department_id)
+    db_path = department_duckdb_path(org_id, department_id, agent_id=agent_id)
     if not db_path.exists():
-        raise HTTPException(status_code=404, detail="No spreadsheets ingested for this department yet")
+        raise HTTPException(
+            status_code=404,
+            detail="No spreadsheets ingested for this scope yet",
+        )
 
     conn = duckdb.connect(str(db_path), read_only=True)
     try:
@@ -238,8 +249,12 @@ def execute_readonly_sql(
         conn.close()
 
 
-def list_department_tables(org_id: str, department_id: str) -> list[dict[str, Any]]:
-    db_path = department_duckdb_path(org_id, department_id)
+def list_department_tables(
+    org_id: str,
+    department_id: str,
+    agent_id: str | None = None,
+) -> list[dict[str, Any]]:
+    db_path = department_duckdb_path(org_id, department_id, agent_id=agent_id)
     if not db_path.exists():
         return []
     conn = duckdb.connect(str(db_path), read_only=True)
@@ -257,5 +272,23 @@ def list_department_tables(org_id: str, department_id: str) -> list[dict[str, An
                 }
             )
         return result
+    finally:
+        conn.close()
+
+
+def drop_spreadsheet_table(
+    *,
+    org_id: str,
+    department_id: str,
+    table_name: str,
+    agent_id: str | None = None,
+) -> None:
+    db_path = department_duckdb_path(org_id, department_id, agent_id=agent_id)
+    if not db_path.exists() or not table_name:
+        return
+    safe_tbl = sanitize_identifier(table_name)
+    conn = duckdb.connect(str(db_path))
+    try:
+        conn.execute(f'DROP TABLE IF EXISTS "{safe_tbl}"')
     finally:
         conn.close()

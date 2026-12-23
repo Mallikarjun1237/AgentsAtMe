@@ -208,7 +208,7 @@ async def test_otp_smtp_email_delivery_and_missing_env_handling(client, monkeypa
 
     email_msg = sent_messages[0]
     assert email_msg["To"] == "smtp_user@finedge.in"
-    assert "SovereignForge" in email_msg["Subject"]
+    assert "AgentsAtMe" in email_msg["Subject"]
     emailed_code = email_msg["Subject"].split(":")[-1].strip()
     assert len(emailed_code) == 6 and emailed_code.isdigit()
 

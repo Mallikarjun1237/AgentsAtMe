@@ -56,6 +56,50 @@ async def init_db(target_engine: AsyncEngine | None = None) -> None:
                     text("ALTER TABLE email_otp_challenges ADD COLUMN purpose VARCHAR(40) DEFAULT 'register'")
                 )
 
+            async def _ensure_col(table: str, col: str, ddl: str) -> None:
+                res = await conn.execute(text(f"PRAGMA table_info({table})"))
+                cols = {row[1] for row in res.fetchall()}
+                if col not in cols:
+                    await conn.execute(text(f"ALTER TABLE {table} ADD COLUMN {col} {ddl}"))
+
+            await _ensure_col("knowledge_files", "agent_id", "VARCHAR(36)")
+            await _ensure_col("knowledge_chunks", "agent_id", "VARCHAR(36)")
+            await _ensure_col("agent_definitions", "purpose", "TEXT DEFAULT ''")
+            await _ensure_col("agent_definitions", "is_available", "BOOLEAN DEFAULT 1")
+            await _ensure_col(
+                "agent_definitions",
+                "allowed_roles_json",
+                "JSON DEFAULT '[\"Org_Admin\", \"Agent_Builder\", \"Department_Operator\", \"IT_Security_Officer\", \"Auditor\"]'",
+            )
+            await _ensure_col("agent_definitions", "allowed_department_ids_json", "JSON DEFAULT '[]'")
+            await _ensure_col("it_security_reports", "assigned_to_user_id", "VARCHAR(36)")
+            await _ensure_col("it_security_reports", "builder_note", "TEXT DEFAULT ''")
+            await _ensure_col("worker_nodes", "admin_disabled", "BOOLEAN DEFAULT 0")
+            await _ensure_col("worker_nodes", "agent_access_mode", "VARCHAR(24) DEFAULT 'all'")
+            await _ensure_col("worker_nodes", "agent_policy_ids_json", "JSON DEFAULT '[]'")
+            await _ensure_col("worker_nodes", "allowed_department_ids_json", "JSON DEFAULT '[]'")
+            await _ensure_col("worker_nodes", "min_free_ram_reserve_gb", "FLOAT DEFAULT 0.0")
+            await _ensure_col("worker_nodes", "max_concurrent_tasks", "INTEGER DEFAULT 1")
+            await _ensure_col("worker_nodes", "notes", "TEXT DEFAULT ''")
+            await _ensure_col("organizations", "join_code", "VARCHAR(24) DEFAULT ''")
+            await _ensure_col("users", "requested_role", "VARCHAR(50) DEFAULT 'Department_Operator'")
+            await _ensure_col("users", "approval_status", "VARCHAR(24) DEFAULT 'approved'")
+            await _ensure_col("users", "request_note", "TEXT DEFAULT ''")
+            await _ensure_col("users", "reviewed_by_user_id", "VARCHAR(36)")
+            await _ensure_col("users", "reviewed_at", "DATETIME")
+            await _ensure_col("users", "decision_note", "TEXT DEFAULT ''")
+
+            empty_orgs = (
+                await conn.execute(text("SELECT id FROM organizations WHERE join_code IS NULL OR join_code = ''"))
+            ).fetchall()
+            for row in empty_orgs:
+                from app.models import new_join_code
+
+                await conn.execute(
+                    text("UPDATE organizations SET join_code = :jc WHERE id = :oid"),
+                    {"jc": new_join_code(), "oid": row[0]},
+                )
+
 
 async def get_db() -> AsyncGenerator[AsyncSession, None]:
     async with AsyncSessionLocal() as session:

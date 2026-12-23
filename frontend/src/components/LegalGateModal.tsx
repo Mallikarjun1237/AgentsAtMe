@@ -203,7 +203,7 @@ export function LegalGateModal({
                   className="mt-0.5 rounded border-[#B4A7EB] accent-[#5B3FD9]"
                 />
                 <span>
-                  I confirm that our organization creates, configures, and operates its own AI agents on SovereignForge, keeps full ownership of local data, and assumes operational accountability for agents deployed into daily workflows.
+                  I confirm that our organization creates, configures, and operates its own AI agents on AgentsAtMe, keeps full ownership of local data, and assumes operational accountability for agents deployed into daily workflows.
                 </span>
               </label>
 

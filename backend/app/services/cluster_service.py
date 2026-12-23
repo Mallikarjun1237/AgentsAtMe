@@ -12,7 +12,15 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.config import settings
-from app.models import DistributedTask, Organization, PairingToken, User, WorkerNode
+from app.models import (
+    AgentDefinition,
+    AgentVersion,
+    DistributedTask,
+    Organization,
+    PairingToken,
+    User,
+    WorkerNode,
+)
 from app.schemas import CreateTaskRequest, WorkerHeartbeatRequest, WorkerRegisterRequest
 from app.security import sha256_text
 from app.services.audit_service import record_audit_event
@@ -298,7 +306,7 @@ async def pull_next_task_for_worker(
     async with _scheduler_lock:
         await _reclaim_expired_leases_unlocked(db, worker.org_id)
 
-        if worker.status != "online":
+        if getattr(worker, "admin_disabled", False) or worker.status != "online":
             return None
         if worker.idle_only and worker.is_busy_user:
             return None
@@ -314,14 +322,23 @@ async def pull_next_task_for_worker(
         candidates = list(res.scalars().all())
         caps = set(worker.capabilities_json or [])
         models = list(worker.loaded_models_json or [])
+        reserve_gb = float(getattr(worker, "min_free_ram_reserve_gb", 0.0) or 0.0)
 
         chosen: DistributedTask | None = None
         for t in candidates:
             if t.task_type not in caps:
                 continue
-            if worker.ram_free_gb < t.min_ram_gb:
+            if (worker.ram_free_gb - t.min_ram_gb) < reserve_gb:
                 continue
             if t.requires_ollama and len(models) == 0:
+                continue
+            payload = t.payload_json or {}
+            allowed, _reason = worker_allows_agent(
+                worker,
+                agent_id=payload.get("agent_id"),
+                department_id=payload.get("department_id"),
+            )
+            if not allowed:
                 continue
             chosen = t
             break
@@ -338,6 +355,148 @@ async def pull_next_task_for_worker(
         await db.commit()
         await db.refresh(chosen)
         return chosen
+
+
+def worker_allows_agent(
+    worker: WorkerNode,
+    *,
+    agent_id: str | None = None,
+    department_id: str | None = None,
+) -> tuple[bool, str]:
+    if getattr(worker, "admin_disabled", False):
+        return False, "Quarantined / disabled by System Admin"
+    allowed_depts = set(getattr(worker, "allowed_department_ids_json", []) or [])
+    if allowed_depts and department_id and department_id not in allowed_depts:
+        return False, "Restricted to specific departments"
+    mode = getattr(worker, "agent_access_mode", "all") or "all"
+    policy_ids = set(getattr(worker, "agent_policy_ids_json", []) or [])
+    if agent_id:
+        if mode == "allowlist" and agent_id not in policy_ids:
+            return False, "Agent not on this worker's allowlist"
+        if mode == "blocklist" and agent_id in policy_ids:
+            return False, "Blocked for this agent by System Admin"
+    return True, "Allowed"
+
+
+def assess_agent_worker_eligibility(
+    *,
+    agent: AgentDefinition,
+    version: AgentVersion | None,
+    workers: list[WorkerNode],
+) -> dict[str, Any]:
+    spec = (version.spec_json or {}) if version else {}
+    model_name = str(spec.get("model_preference", "qwen3:8b")).lower()
+    est_ram = 10.5 if "14b" in model_name else (3.5 if "4b" in model_name or "3b" in model_name else 6.0)
+    tools = set(spec.get("allowed_tools", []))
+    required_caps: list[str] = []
+    if "rag_search" in tools:
+        required_caps.append("DOC_CHUNK_EMBED")
+    if "duckdb_sql" in tools:
+        required_caps.append("DUCKDB_ANALYTICS")
+    if "ml_anomaly" in tools:
+        required_caps.append("ML_TRAIN_PREDICT")
+    if "llm_reasoner" in {n.get("node_type") for n in (spec.get("nodes") or [])}:
+        required_caps.append("LLM_INFERENCE")
+
+    worker_rows: list[dict[str, Any]] = []
+    eligible_online = 0
+    restricted_count = 0
+    offline_count = 0
+    online_count = 0
+
+    for w in workers:
+        is_disabled = bool(getattr(w, "admin_disabled", False))
+        is_online = (w.status == "online") and not is_disabled
+        if is_disabled:
+            restricted_count += 1
+        elif w.status == "offline":
+            offline_count += 1
+        elif w.status == "online":
+            online_count += 1
+
+        allowed, reason = worker_allows_agent(
+            w, agent_id=agent.id, department_id=agent.department_id
+        )
+        if not allowed and not is_disabled:
+            restricted_count += 1
+
+        caps = set(w.capabilities_json or [])
+        missing_caps = [c for c in required_caps if c != "LLM_INFERENCE" and c not in caps]
+        ram_ok = float(w.ram_total_gb or 0) >= est_ram
+        eligible = is_online and allowed and ram_ok and len(missing_caps) == 0
+
+        if not is_online and not is_disabled:
+            diag = f"Worker is {w.status} / out of reach"
+        elif not allowed:
+            diag = reason
+        elif not ram_ok:
+            diag = f"Insufficient RAM ({w.ram_total_gb} GB < {est_ram} GB needed)"
+        elif missing_caps:
+            diag = f"Missing tools: {', '.join(missing_caps)}"
+        elif w.idle_only and w.is_busy_user:
+            diag = "Online (waiting until staff PC goes idle)"
+        else:
+            diag = "Ready & compatible"
+
+        if eligible:
+            eligible_online += 1
+
+        worker_rows.append(
+            {
+                "worker_id": w.id,
+                "node_name": w.node_name,
+                "ip_address": w.ip_address,
+                "status": w.status,
+                "admin_disabled": is_disabled,
+                "ram_total_gb": w.ram_total_gb,
+                "ram_free_gb": w.ram_free_gb,
+                "cpu_load_pct": w.cpu_load_pct,
+                "eligible": eligible,
+                "allowed_by_policy": allowed,
+                "reason": diag,
+            }
+        )
+
+    recommended_nodes = 2 if ("14b" in model_name or len(tools) >= 3) else 1
+    if len(workers) == 0:
+        advisory = (
+            f"No external LAN workers are paired yet; this agent ({model_name}, ~{est_ram} GB RAM) "
+            "runs on the Brain Box hub alone."
+        )
+    elif eligible_online == 0:
+        advisory = (
+            f"Action needed: 0 of {len(workers)} paired worker(s) can currently run {model_name} (~{est_ram} GB). "
+            "Check offline/restricted nodes in System Admin or lower model size to gemma4:4b."
+        )
+    elif eligible_online >= recommended_nodes:
+        advisory = (
+            f"Well-sized: {eligible_online} active worker(s) satisfy the ~{est_ram} GB requirement. "
+            "Single-PC execution is sufficient; additional workers are only needed for heavy batch PDF OCR."
+        )
+    else:
+        advisory = (
+            f"1 eligible worker ready (~{est_ram} GB). Consider pairing 1 backup idle PC for high-volume batches."
+        )
+
+    return {
+        "model_preference": model_name,
+        "estimated_ram_gb": est_ram,
+        "required_capabilities": required_caps,
+        "recommended_min_workers": recommended_nodes,
+        "total_workers": len(workers),
+        "online_workers": online_count,
+        "eligible_online_workers": eligible_online,
+        "restricted_workers": restricted_count,
+        "offline_workers": offline_count,
+        "sizing_advisory": advisory,
+        "workers": worker_rows,
+    }
+
+
+async def sweep_all_orgs_once(db: AsyncSession) -> None:
+    org_ids = list((await db.execute(select(Organization.id))).scalars().all())
+    for oid in org_ids:
+        await reclaim_expired_leases(db, oid)
 
 
 async def complete_task_from_worker(

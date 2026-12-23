@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import secrets
 import uuid
 from datetime import datetime, timezone
 from sqlalchemy import (
@@ -26,6 +27,12 @@ def new_id() -> str:
     return str(uuid.uuid4())
 
 
+def new_join_code() -> str:
+    alphabet = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
+    body = "".join(secrets.choice(alphabet) for _ in range(6))
+    return f"AM-{body}"
+
+
 class Organization(Base):
     __tablename__ = "organizations"
 
@@ -37,6 +44,7 @@ class Organization(Base):
     size_band: Mapped[str] = mapped_column(String(50), default="10-50")
     deployment_mode: Mapped[str] = mapped_column(String(50), default="on_premise_lan")
     airgap_enforced: Mapped[bool] = mapped_column(Boolean, default=True)
+    join_code: Mapped[str] = mapped_column(String(24), unique=True, index=True, default=new_join_code)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
 
 
@@ -66,8 +74,35 @@ class User(Base):
     phone: Mapped[str] = mapped_column(String(50), default="")
     job_title: Mapped[str] = mapped_column(String(120), default="")
     role: Mapped[str] = mapped_column(String(50), default="Org_Admin")
+    requested_role: Mapped[str] = mapped_column(String(50), default="Org_Admin")
+    approval_status: Mapped[str] = mapped_column(String(24), default="approved")
+    request_note: Mapped[str] = mapped_column(Text, default="")
+    reviewed_by_user_id: Mapped[str | None] = mapped_column(String(36), nullable=True)
+    reviewed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    decision_note: Mapped[str] = mapped_column(Text, default="")
     password_hash: Mapped[str] = mapped_column(String(255), nullable=False)
     is_active: Mapped[bool] = mapped_column(Boolean, default=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+
+class RoleInviteCode(Base):
+    __tablename__ = "role_invite_codes"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)
+    org_id: Mapped[str] = mapped_column(ForeignKey("organizations.id", ondelete="CASCADE"), index=True)
+    code_hash: Mapped[str] = mapped_column(String(128), unique=True, nullable=False)
+    code_hint: Mapped[str] = mapped_column(String(32), nullable=False)
+    assigned_role: Mapped[str] = mapped_column(String(50), nullable=False)
+    department_id: Mapped[str | None] = mapped_column(
+        ForeignKey("departments.id", ondelete="SET NULL"), nullable=True
+    )
+    target_email: Mapped[str] = mapped_column(String(255), default="")
+    max_uses: Mapped[int] = mapped_column(Integer, default=1)
+    used_count: Mapped[int] = mapped_column(Integer, default=0)
+    require_owner_final_approval: Mapped[bool] = mapped_column(Boolean, default=True)
+    revoked: Mapped[bool] = mapped_column(Boolean, default=False)
+    created_by: Mapped[str] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"))
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
 
 
@@ -147,6 +182,13 @@ class WorkerNode(Base):
     status: Mapped[str] = mapped_column(String(32), default="online")  # online | draining | offline
     idle_only: Mapped[bool] = mapped_column(Boolean, default=False)
     is_busy_user: Mapped[bool] = mapped_column(Boolean, default=False)
+    admin_disabled: Mapped[bool] = mapped_column(Boolean, default=False)
+    agent_access_mode: Mapped[str] = mapped_column(String(24), default="all")  # all | allowlist | blocklist
+    agent_policy_ids_json: Mapped[list] = mapped_column(JSON, default=list)
+    allowed_department_ids_json: Mapped[list] = mapped_column(JSON, default=list)
+    min_free_ram_reserve_gb: Mapped[float] = mapped_column(Float, default=0.0)
+    max_concurrent_tasks: Mapped[int] = mapped_column(Integer, default=1)
+    notes: Mapped[str] = mapped_column(Text, default="")
     worker_secret_hash: Mapped[str] = mapped_column(String(128), default="")
     last_heartbeat_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
@@ -181,6 +223,9 @@ class KnowledgeFile(Base):
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)
     org_id: Mapped[str] = mapped_column(ForeignKey("organizations.id", ondelete="CASCADE"), index=True)
     department_id: Mapped[str] = mapped_column(ForeignKey("departments.id", ondelete="CASCADE"), index=True)
+    agent_id: Mapped[str | None] = mapped_column(
+        ForeignKey("agent_definitions.id", ondelete="CASCADE"), nullable=True, index=True
+    )
     filename: Mapped[str] = mapped_column(String(255), nullable=False)
     file_type: Mapped[str] = mapped_column(String(32), nullable=False)
     file_size_bytes: Mapped[int] = mapped_column(Integer, default=0)
@@ -203,6 +248,9 @@ class KnowledgeChunk(Base):
     file_id: Mapped[str] = mapped_column(ForeignKey("knowledge_files.id", ondelete="CASCADE"), index=True)
     org_id: Mapped[str] = mapped_column(ForeignKey("organizations.id", ondelete="CASCADE"), index=True)
     department_id: Mapped[str] = mapped_column(ForeignKey("departments.id", ondelete="CASCADE"), index=True)
+    agent_id: Mapped[str | None] = mapped_column(
+        ForeignKey("agent_definitions.id", ondelete="CASCADE"), nullable=True, index=True
+    )
     chunk_index: Mapped[int] = mapped_column(Integer, default=0)
     page_number: Mapped[int] = mapped_column(Integer, default=1)
     parent_section: Mapped[str] = mapped_column(String(255), default="")
@@ -221,6 +269,13 @@ class AgentDefinition(Base):
     name: Mapped[str] = mapped_column(String(200), nullable=False)
     slug: Mapped[str] = mapped_column(String(200), nullable=False)
     description: Mapped[str] = mapped_column(Text, default="")
+    purpose: Mapped[str] = mapped_column(Text, default="")
+    is_available: Mapped[bool] = mapped_column(Boolean, default=True)
+    allowed_roles_json: Mapped[list] = mapped_column(
+        JSON,
+        default=lambda: ["Org_Admin", "Agent_Builder", "Department_Operator", "IT_Security_Officer", "Auditor"],
+    )
+    allowed_department_ids_json: Mapped[list] = mapped_column(JSON, default=list)
     template_id: Mapped[str | None] = mapped_column(String(100), nullable=True)
     created_by: Mapped[str | None] = mapped_column(ForeignKey("users.id", ondelete="SET NULL"), nullable=True)
     active_version_id: Mapped[str | None] = mapped_column(String(36), nullable=True)
@@ -308,6 +363,10 @@ class ITSecurityReport(Base):
     agent_id: Mapped[str] = mapped_column(ForeignKey("agent_definitions.id", ondelete="CASCADE"), index=True)
     version_id: Mapped[str] = mapped_column(ForeignKey("agent_versions.id", ondelete="CASCADE"))
     requested_by: Mapped[str | None] = mapped_column(ForeignKey("users.id", ondelete="SET NULL"), nullable=True)
+    assigned_to_user_id: Mapped[str | None] = mapped_column(
+        ForeignKey("users.id", ondelete="SET NULL"), nullable=True
+    )
+    builder_note: Mapped[str] = mapped_column(Text, default="")
     overall_passed: Mapped[bool] = mapped_column(Boolean, default=False)
     checks_json: Mapped[list] = mapped_column(JSON, default=list)
     probe_results_json: Mapped[list] = mapped_column(JSON, default=list)

@@ -11,9 +11,10 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.config import settings
 from app.db import get_db
-from app.models import Department, EmailOtpChallenge, Organization, User
+from app.models import Department, EmailOtpChallenge, Organization, RoleInviteCode, User
 from app.schemas import (
     AcceptLegalRequest,
+    AccessRequestSubmitPayload,
     ActivateLicenseRequest,
     CreateDepartmentRequest,
     CreateUserRequest,
@@ -27,6 +28,7 @@ from app.schemas import (
     ProfilePasswordOtpRequest,
     RegisterOrgRequest,
     UpdateProfileRequest,
+    WorkspaceLookupRequest,
 )
 from app.security import (
     client_ip_from_request,
@@ -39,7 +41,7 @@ from app.security import (
     verify_password,
 )
 from app.services.audit_service import record_audit_event
-from app.services.email_service import send_otp_email
+from app.services.email_service import send_access_notification_email, send_otp_email
 from app.services.legal_service import accept_legal_documents, get_org_legal_status
 from app.services.license_service import (
     activate_signed_license,
@@ -61,6 +63,9 @@ def _user_dict(u: User) -> dict:
         "phone": u.phone,
         "job_title": u.job_title,
         "role": u.role,
+        "requested_role": getattr(u, "requested_role", u.role),
+        "approval_status": getattr(u, "approval_status", "approved"),
+        "is_active": getattr(u, "is_active", True),
     }
 
 
@@ -74,6 +79,7 @@ def _org_dict(org: Organization) -> dict:
         "size_band": org.size_band,
         "deployment_mode": org.deployment_mode,
         "airgap_enforced": org.airgap_enforced,
+        "join_code": getattr(org, "join_code", ""),
     }
 
 
@@ -149,7 +155,7 @@ async def _issue_otp_challenge(
         }
 
     await db.commit()
-    print(f"[SovereignForge Auth OTP:{purpose}] email={email} code={code} length={length}")
+    print(f"[AgentsAtMe Auth OTP:{purpose}] email={email} code={code} length={length}")
     return {
         "challenge_id": challenge.id,
         "email": email,
@@ -283,6 +289,8 @@ async def register_organization(req: RegisterOrgRequest, db: AsyncSession = Depe
         phone=req.phone,
         job_title=req.job_title,
         role="Org_Admin",
+        requested_role="Org_Admin",
+        approval_status="approved",
         password_hash=hash_password(req.password),
     )
     db.add(admin)
@@ -313,6 +321,162 @@ async def register_organization(req: RegisterOrgRequest, db: AsyncSession = Depe
     }
 
 
+async def _resolve_workspace_or_invite(db: AsyncSession, raw_code: str) -> tuple[Organization, RoleInviteCode | None]:
+    norm = raw_code.strip().upper()
+    org = (await db.execute(select(Organization).where(Organization.join_code == norm))).scalar_one_or_none()
+    if org is not None:
+        return org, None
+
+    invite = (
+        await db.execute(select(RoleInviteCode).where(RoleInviteCode.code_hash == sha256_text(norm)))
+    ).scalar_one_or_none()
+    if invite is None:
+        raise HTTPException(status_code=404, detail="Workspace or Invite Code not recognized")
+    if invite.revoked:
+        raise HTTPException(status_code=400, detail="This invite code has been revoked by the Organization Owner")
+    if datetime.now(timezone.utc) > _as_utc(invite.expires_at):
+        raise HTTPException(status_code=400, detail="This invite code has expired. Request a new one from your Owner.")
+    if invite.used_count >= invite.max_uses:
+        raise HTTPException(status_code=400, detail="This invite code has already reached its maximum uses.")
+
+    org = (await db.execute(select(Organization).where(Organization.id == invite.org_id))).scalar_one_or_none()
+    if org is None:
+        raise HTTPException(status_code=404, detail="Workspace not found")
+    return org, invite
+
+
+@router.post("/auth/lookup-workspace")
+async def lookup_workspace(req: WorkspaceLookupRequest, db: AsyncSession = Depends(get_db)):
+    org, invite = await _resolve_workspace_or_invite(db, req.code)
+    depts = (await db.execute(select(Department).where(Department.org_id == org.id))).scalars().all()
+    return {
+        "valid": True,
+        "kind": "invite" if invite is not None else "workspace",
+        "org_id": org.id,
+        "org_name": org.name,
+        "legal_name": org.legal_name,
+        "departments": [{"id": d.id, "name": d.name, "slug": d.slug} for d in depts],
+        "locked_role": invite.assigned_role if invite is not None else None,
+        "locked_email": invite.target_email if (invite is not None and invite.target_email) else None,
+        "require_owner_final_approval": invite.require_owner_final_approval if invite is not None else True,
+    }
+
+
+@router.post("/auth/request-access")
+async def submit_access_request(req: AccessRequestSubmitPayload, db: AsyncSession = Depends(get_db)):
+    existing = (await db.execute(select(User).where(User.email == req.email))).scalar_one_or_none()
+    if existing is not None:
+        raise HTTPException(status_code=409, detail="An account or access request already exists for this email")
+
+    org, invite = await _resolve_workspace_or_invite(db, req.workspace_or_invite_code)
+    if invite is not None and invite.target_email and invite.target_email.lower() != req.email:
+        raise HTTPException(
+            status_code=403,
+            detail=f"This invite code is locked to {invite.target_email}",
+        )
+
+    await _consume_verified_otp(
+        db,
+        challenge_id=req.otp_challenge_id,
+        email=req.email,
+        expected_purpose="register",
+    )
+
+    depts = (await db.execute(select(Department).where(Department.org_id == org.id))).scalars().all()
+    dept_ids = {d.id for d in depts}
+    chosen_dept_id = req.department_id if req.department_id in dept_ids else (depts[0].id if depts else None)
+
+    if invite is not None:
+        target_role = invite.assigned_role
+        if invite.department_id and invite.department_id in dept_ids:
+            chosen_dept_id = invite.department_id
+        needs_approval = bool(invite.require_owner_final_approval)
+        invite.used_count += 1
+    else:
+        target_role = req.requested_role
+        needs_approval = True
+
+    approval_status = "pending" if needs_approval else "approved"
+    assigned_role_now = target_role if not needs_approval else "Department_Operator"
+
+    applicant = User(
+        org_id=org.id,
+        department_id=chosen_dept_id,
+        full_name=req.full_name.strip(),
+        email=req.email,
+        phone=req.phone.strip(),
+        job_title=(req.job_title.strip() or target_role.replace("_", " ")),
+        role=assigned_role_now,
+        requested_role=target_role,
+        approval_status=approval_status,
+        request_note=req.request_note.strip(),
+        reviewed_by_user_id=(invite.created_by if (invite is not None and not needs_approval) else None),
+        reviewed_at=(datetime.now(timezone.utc) if not needs_approval else None),
+        decision_note=(
+            "Activated via Owner pre-approved invite code + Email OTP verification."
+            if not needs_approval
+            else ""
+        ),
+        password_hash=hash_password(req.password),
+    )
+    db.add(applicant)
+    await db.flush()
+
+    await record_audit_event(
+        db,
+        org_id=org.id,
+        action="ACCESS_REQUEST_APPROVED_VIA_INVITE" if not needs_approval else "ACCESS_REQUEST_SUBMITTED",
+        resource_type="user",
+        resource_id=applicant.id,
+        details={
+            "email": applicant.email,
+            "requested_role": target_role,
+            "approval_status": approval_status,
+            "via_invite": invite is not None,
+        },
+        actor_user_id=applicant.id,
+        actor_email=applicant.email,
+    )
+    await db.commit()
+
+    if needs_approval:
+        owners = (
+            await db.execute(
+                select(User).where(
+                    User.org_id == org.id,
+                    User.role == "Org_Admin",
+                    User.approval_status == "approved",
+                    User.is_active.is_(True),
+                )
+            )
+        ).scalars().all()
+        for owner in owners:
+            await send_access_notification_email(
+                to_email=owner.email,
+                subject=f"[AgentsAtMe] Access request: {applicant.full_name} ({target_role})",
+                heading=f"New {target_role.replace('_', ' ')} Request",
+                body_text=(
+                    f"{applicant.full_name} ({applicant.email}) verified their email and requested "
+                    f"{target_role} access for {org.name}.\n\n"
+                    f"Note: {applicant.request_note or 'None provided'}\n\n"
+                    "Open your Owner Console (/owner) to approve or decline this request."
+                ),
+            )
+
+    return {
+        "requested": True,
+        "approval_status": approval_status,
+        "requested_role": target_role,
+        "org_name": org.name,
+        "user": _user_dict(applicant),
+        "message": (
+            f"Verified! {org.name} activated your {target_role} account via Owner invite. You can sign in now."
+            if not needs_approval
+            else f"Email verified! Your {target_role.replace('_', ' ')} request for {org.name} is now queued for Organization Owner approval on /owner."
+        ),
+    }
+
+
 @router.post("/auth/login")
 async def login(req: LoginRequest, db: AsyncSession = Depends(get_db)):
     email = req.email.strip().lower()
@@ -321,6 +485,36 @@ async def login(req: LoginRequest, db: AsyncSession = Depends(get_db)):
         raise HTTPException(status_code=401, detail="Invalid email or password")
 
     org = (await db.execute(select(Organization).where(Organization.id == user.org_id))).scalar_one()
+    if getattr(user, "approval_status", "approved") == "pending":
+        raise HTTPException(
+            status_code=403,
+            detail={
+                "code": "PENDING_APPROVAL",
+                "approval_status": "pending",
+                "requested_role": getattr(user, "requested_role", user.role),
+                "org_name": org.name,
+                "message": (
+                    f"Your email is verified, and your request for {getattr(user, 'requested_role', user.role)} "
+                    f"access at {org.name} is awaiting Organization Owner approval on /owner."
+                ),
+            },
+        )
+    if getattr(user, "approval_status", "approved") == "rejected":
+        raise HTTPException(
+            status_code=403,
+            detail={
+                "code": "REQUEST_REJECTED",
+                "approval_status": "rejected",
+                "org_name": org.name,
+                "decision_note": getattr(user, "decision_note", ""),
+                "message": (
+                    f"Your access request for {org.name} was declined by the Organization Owner."
+                    + (f" Note: {user.decision_note}" if getattr(user, "decision_note", "") else "")
+                ),
+            },
+        )
+    if not user.is_active:
+        raise HTTPException(status_code=403, detail="This account has been deactivated by the Organization Owner.")
     await record_audit_event(
         db,
         org_id=org.id,
@@ -585,6 +779,24 @@ async def list_users(
     return [_user_dict(u) for u in users]
 
 
+@router.get("/org/verifiers")
+async def list_it_verifiers(
+    user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    users = (
+        await db.execute(
+            select(User).where(
+                User.org_id == user.org_id,
+                User.role.in_(["IT_Security_Officer", "Org_Admin"]),
+                User.approval_status == "approved",
+                User.is_active.is_(True),
+            )
+        )
+    ).scalars().all()
+    return [_user_dict(u) for u in users]
+
+
 @router.post("/org/users")
 async def create_org_user(
     req: CreateUserRequest,
@@ -602,6 +814,11 @@ async def create_org_user(
         phone=req.phone,
         job_title=req.job_title,
         role=req.role,
+        requested_role=req.role,
+        approval_status="approved",
+        reviewed_by_user_id=admin.id,
+        reviewed_at=datetime.now(timezone.utc),
+        decision_note="Created directly by Organization Owner.",
         password_hash=hash_password(req.password),
     )
     db.add(new_u)

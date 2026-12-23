@@ -1,34 +1,66 @@
 import { useEffect, useState } from "react";
-import { Award, CheckCircle2, Download, Key, Lock, ShieldCheck, XCircle } from "lucide-react";
+import { Award, CheckCircle2, Download, Key, Lock, ShieldCheck, UserPlus, Users, XCircle } from "lucide-react";
 import { apiFetch } from "../api";
-import type { AgentDefinition } from "../types";
+import type { AgentDefinition, Department, User } from "../types";
 
 interface Props {
   agents: AgentDefinition[];
+  currentUser: User;
+  departments: Department[];
+  focusedAgentId?: string | null;
   onRefreshAgents: () => Promise<void>;
+  onOpenAgent?: (agentId: string) => void;
 }
 
-export function GovernanceCenter({ agents, onRefreshAgents }: Props) {
-  const [selectedAgentId, setSelectedAgentId] = useState(agents[0]?.id || "");
+export function GovernanceCenter({
+  agents,
+  currentUser,
+  departments,
+  focusedAgentId,
+  onRefreshAgents,
+  onOpenAgent,
+}: Props) {
+  const [selectedAgentId, setSelectedAgentId] = useState(focusedAgentId || agents[0]?.id || "");
   const [reports, setReports] = useState<any[]>([]);
   const [auditLogs, setAuditLogs] = useState<any[]>([]);
   const [chainStatus, setChainStatus] = useState<any>(null);
   const [licenseInfo, setLicenseInfo] = useState<any>(null);
+  const [teamUsers, setTeamUsers] = useState<User[]>([]);
+  const [newMember, setNewMember] = useState({
+    full_name: "",
+    email: "",
+    password: "",
+    role: "IT_Security_Officer",
+    department_id: departments[0]?.id || "",
+  });
+  const [creatingUser, setCreatingUser] = useState(false);
   const [msg, setMsg] = useState("");
   const [err, setErr] = useState("");
 
+  useEffect(() => {
+    if (focusedAgentId) setSelectedAgentId(focusedAgentId);
+  }, [focusedAgentId]);
+
+  useEffect(() => {
+    if (!newMember.department_id && departments[0]?.id) {
+      setNewMember((prev) => ({ ...prev, department_id: departments[0].id }));
+    }
+  }, [departments]);
+
   async function refreshAll() {
     try {
-      const [reps, logs, chain, lic] = await Promise.all([
+      const [reps, logs, chain, lic, usersList] = await Promise.all([
         apiFetch<any[]>("/api/governance/security-reports"),
         apiFetch<any[]>("/api/governance/audit-logs?limit=50"),
         apiFetch("/api/governance/audit-logs/verify"),
         apiFetch("/api/license/status"),
+        apiFetch<User[]>("/api/org/users").catch(() => apiFetch<User[]>("/api/org/verifiers").catch(() => [])),
       ]);
       setReports(reps);
       setAuditLogs(logs);
       setChainStatus(chain);
       setLicenseInfo(lic);
+      setTeamUsers(usersList);
     } catch (e: any) {
       setErr(e.message);
     }
@@ -37,6 +69,41 @@ export function GovernanceCenter({ agents, onRefreshAgents }: Props) {
   useEffect(() => {
     refreshAll();
   }, []);
+
+  async function addTeamMember(e: React.FormEvent) {
+    e.preventDefault();
+    setErr("");
+    setMsg("");
+    setCreatingUser(true);
+    try {
+      const created = await apiFetch<User>("/api/org/users", {
+        method: "POST",
+        body: JSON.stringify({
+          full_name: newMember.full_name,
+          email: newMember.email,
+          password: newMember.password,
+          role: newMember.role,
+          department_id: newMember.department_id || departments[0]?.id,
+          job_title: newMember.role === "IT_Security_Officer" ? "IT Verifier" : "Workspace Member",
+        }),
+      });
+      setMsg(
+        `Added ${created.full_name} (${created.role}). They can now sign in with ${created.email}.`
+      );
+      setNewMember({
+        full_name: "",
+        email: "",
+        password: "",
+        role: "IT_Security_Officer",
+        department_id: departments[0]?.id || "",
+      });
+      await refreshAll();
+    } catch (e: any) {
+      setErr(e.message);
+    } finally {
+      setCreatingUser(false);
+    }
+  }
 
   async function runSecurityScan() {
     if (!selectedAgentId) return;
@@ -93,7 +160,7 @@ export function GovernanceCenter({ agents, onRefreshAgents }: Props) {
     const url = URL.createObjectURL(blob);
     const a = document.createElement("a");
     a.href = url;
-    a.download = "sovereignforge_compliance_bundle.json";
+    a.download = "agentsatme_compliance_bundle.json";
     a.click();
     URL.revokeObjectURL(url);
   }
@@ -149,13 +216,44 @@ export function GovernanceCenter({ agents, onRefreshAgents }: Props) {
 
           <div className="space-y-3 max-h-80 overflow-y-auto">
             {reports.map((r) => (
-              <div key={r.id} className="p-3.5 rounded-2xl bg-[#FAF8F5] border border-[#E5E0EE] space-y-2 text-xs">
-                <div className="flex items-center justify-between">
-                  <span className="font-bold text-[#1C1635]">Report {r.id.slice(0, 8)}</span>
+              <div
+                key={r.id}
+                className={`p-3.5 rounded-2xl border space-y-2 text-xs ${
+                  focusedAgentId && r.agent_id === focusedAgentId
+                    ? "bg-[#EFEAFF] border-[#5B3FD9]"
+                    : "bg-[#FAF8F5] border-[#E5E0EE]"
+                }`}
+              >
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex items-center gap-2">
+                    <span className="font-bold text-[#1C1635]">
+                      {r.agent_name || `Agent ${String(r.agent_id).slice(0, 8)}`}
+                    </span>
+                    {onOpenAgent && (
+                      <button
+                        type="button"
+                        onClick={() => onOpenAgent(r.agent_id)}
+                        className="text-[11px] font-bold text-[#5B3FD9] hover:text-[#FF6B3D] cursor-pointer"
+                      >
+                        Open Agent →
+                      </button>
+                    )}
+                  </div>
                   <span className={`font-semibold ${r.overall_passed ? "text-emerald-700" : "text-red-700"}`}>
                     {r.overall_passed ? "All Checks Passed" : "Checks Failed"} • {r.decision}
                   </span>
                 </div>
+                {(r.requested_by_name || r.assigned_to_name) && (
+                  <div className="text-[11px] text-[#5F5A75]">
+                    {r.requested_by_name ? `Submitted by ${r.requested_by_name}` : ""}
+                    {r.assigned_to_name ? ` → Verifier: ${r.assigned_to_name}` : ""}
+                  </div>
+                )}
+                {r.builder_note && (
+                  <div className="p-2 rounded-xl bg-white border border-[#E5E0EE] text-[#463B70]">
+                    <strong>Builder Note:</strong> {r.builder_note}
+                  </div>
+                )}
                 {r.checks.map((c: any, i: number) => (
                   <div key={i} className="flex items-start gap-2 text-[#463B70]">
                     {c.passed ? (
@@ -250,6 +348,108 @@ export function GovernanceCenter({ agents, onRefreshAgents }: Props) {
                   Test Signed Enterprise License (100 Nodes)
                 </button>
               </div>
+            </div>
+          )}
+        </div>
+      </div>
+
+      {/* Team & IT Verifiers */}
+      <div className="bg-white border border-[#E5E0EE] rounded-2xl p-5 space-y-4 shadow-sm">
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+          <div>
+            <div className="flex items-center gap-2 font-bold text-[#1C1635] text-sm">
+              <Users className="w-4 h-4 text-[#5B3FD9]" />
+              Team & IT Department Verifiers
+            </div>
+            <p className="text-xs text-[#5F5A75] mt-0.5">
+              Give your IT reviewer their own account so they can inspect workflows and certify agents before wide rollout.
+            </p>
+          </div>
+          <span className="text-xs font-bold px-3 py-1 rounded-full bg-[#EFEAFF] text-[#5B3FD9] shrink-0">
+            {teamUsers.length} member{teamUsers.length === 1 ? "" : "s"}
+          </span>
+        </div>
+
+        <div className="grid lg:grid-cols-12 gap-5">
+          <div className="lg:col-span-6 space-y-2 max-h-60 overflow-y-auto">
+            {teamUsers.map((u) => (
+              <div
+                key={u.id}
+                className="p-3 rounded-2xl bg-[#FAF8F5] border border-[#E5E0EE] flex items-center justify-between gap-2 text-xs"
+              >
+                <div className="min-w-0">
+                  <div className="font-bold text-[#1C1635] truncate">{u.full_name}</div>
+                  <div className="text-[#5F5A75] truncate">{u.email}</div>
+                </div>
+                <span
+                  className={`px-2.5 py-0.5 rounded-full text-[11px] font-bold border shrink-0 ${
+                    u.role === "IT_Security_Officer" || u.role === "Org_Admin"
+                      ? "bg-[#EFEAFF] text-[#5B3FD9] border-[#DDD3FF]"
+                      : "bg-white text-[#463B70] border-[#E5E0EE]"
+                  }`}
+                >
+                  {u.role === "IT_Security_Officer" ? "IT Verifier" : u.role.replace(/_/g, " ")}
+                </span>
+              </div>
+            ))}
+          </div>
+
+          {currentUser.role === "Org_Admin" ? (
+            <form
+              onSubmit={addTeamMember}
+              className="lg:col-span-6 p-4 rounded-2xl bg-[#FAF8F5] border border-[#E5E0EE] space-y-3 text-xs"
+            >
+              <div className="font-bold text-[#1C1635] flex items-center gap-1.5">
+                <UserPlus className="w-4 h-4 text-[#FF6B3D]" />
+                Add IT Verifier or Teammate
+              </div>
+              <div className="grid sm:grid-cols-2 gap-2.5">
+                <input
+                  required
+                  value={newMember.full_name}
+                  onChange={(e) => setNewMember({ ...newMember, full_name: e.target.value })}
+                  placeholder="Full name"
+                  className="px-3 py-2 rounded-xl bg-white border border-[#DDD3FF] text-[#1C1635]"
+                />
+                <input
+                  required
+                  type="email"
+                  value={newMember.email}
+                  onChange={(e) => setNewMember({ ...newMember, email: e.target.value })}
+                  placeholder="Work email"
+                  className="px-3 py-2 rounded-xl bg-white border border-[#DDD3FF] text-[#1C1635]"
+                />
+                <input
+                  required
+                  type="password"
+                  minLength={8}
+                  value={newMember.password}
+                  onChange={(e) => setNewMember({ ...newMember, password: e.target.value })}
+                  placeholder="Initial password (8+ chars)"
+                  className="px-3 py-2 rounded-xl bg-white border border-[#DDD3FF] text-[#1C1635]"
+                />
+                <select
+                  value={newMember.role}
+                  onChange={(e) => setNewMember({ ...newMember, role: e.target.value })}
+                  className="px-3 py-2 rounded-xl bg-white border border-[#DDD3FF] text-[#1C1635] font-semibold"
+                >
+                  <option value="IT_Security_Officer">IT Verifier (IT_Security_Officer)</option>
+                  <option value="Agent_Builder">Agent Creator (Agent_Builder)</option>
+                  <option value="Department_Operator">Team Member (Department_Operator)</option>
+                  <option value="Auditor">Auditor</option>
+                </select>
+              </div>
+              <button
+                type="submit"
+                disabled={creatingUser}
+                className="px-4 py-2 rounded-xl bg-[#FF6B3D] hover:bg-[#EA582B] text-white font-bold border-b-2 border-[#C8431A] cursor-pointer disabled:opacity-50"
+              >
+                {creatingUser ? "Adding Member..." : "Create Team Account"}
+              </button>
+            </form>
+          ) : (
+            <div className="lg:col-span-6 p-4 rounded-2xl bg-[#FAF8F5] border border-[#E5E0EE] text-xs text-[#5F5A75] flex items-center">
+              Only Workspace Admins (`Org_Admin`) can add new IT Verifiers or teammates.
             </div>
           )}
         </div>

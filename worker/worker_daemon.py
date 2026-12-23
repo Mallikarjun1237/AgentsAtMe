@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """
-SovereignForge LAN Worker Daemon
-Run this on any paired office PC or friend's laptop to join the local compute mesh.
+AgentsAtMe LAN Worker Daemon
+Run this on any paired office PC or workstation to join the local compute mesh.
 """
 from __future__ import annotations
 
@@ -422,7 +422,7 @@ def main() -> None:
     signal.signal(signal.SIGINT, _handle_signal)
     signal.signal(signal.SIGTERM, _handle_signal)
 
-    parser = argparse.ArgumentParser(description="SovereignForge LAN Worker Daemon")
+    parser = argparse.ArgumentParser(description="AgentsAtMe LAN Worker Daemon")
     parser.add_argument("--master", help="Master URL, e.g. http://192.168.1.20:8000")
     parser.add_argument("--discover", action="store_true", help="Auto-discover Master over LAN via mDNS")
     parser.add_argument("--token", help="Pairing token from Cluster Monitor (optional if resuming)")
@@ -472,10 +472,14 @@ def main() -> None:
                 "loaded_models": tele["loaded_models"],
                 "is_busy_user": paused or tele["is_busy_user"],
             }
-            client.post(f"{master_url}/api/cluster/workers/heartbeat", json=hb, headers=headers)
+            hb_resp = client.post(f"{master_url}/api/cluster/workers/heartbeat", json=hb, headers=headers)
+            remote_disabled = False
+            if hb_resp.status_code == 200:
+                cfg = hb_resp.json().get("desired_config") or {}
+                remote_disabled = bool(cfg.get("admin_disabled", False))
             backoff = 3
 
-            if paused:
+            if paused or remote_disabled:
                 time.sleep(5)
                 continue
 

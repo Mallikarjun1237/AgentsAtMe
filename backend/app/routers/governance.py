@@ -14,7 +14,7 @@ from app.models import (
     Organization,
     User,
 )
-from app.schemas import ITSecurityDecisionRequest
+from app.schemas import ITSecurityDecisionRequest, SubmitITReviewRequest
 from app.security import canonical_json, get_current_org, sha256_text
 from app.services.audit_service import record_audit_event, verify_audit_chain
 from app.services.legal_service import get_org_legal_status, require_legal_accepted
@@ -24,16 +24,29 @@ from app.services.runtime_service import run_it_security_audit
 router = APIRouter(prefix="/api/governance", tags=["governance-it-audit"])
 
 
-def _report_dict(r: ITSecurityReport) -> dict:
+def _report_dict(
+    r: ITSecurityReport,
+    *,
+    agent_name: str | None = None,
+    requested_by_name: str | None = None,
+    assigned_to_name: str | None = None,
+    reviewed_by_name: str | None = None,
+) -> dict:
     return {
         "id": r.id,
         "agent_id": r.agent_id,
+        "agent_name": agent_name,
         "version_id": r.version_id,
         "overall_passed": r.overall_passed,
         "checks": r.checks_json,
         "probe_results": r.probe_results_json,
         "decision": r.decision,
         "review_note": r.review_note,
+        "builder_note": getattr(r, "builder_note", "") or "",
+        "assigned_to_user_id": getattr(r, "assigned_to_user_id", None),
+        "assigned_to_name": assigned_to_name,
+        "requested_by_name": requested_by_name,
+        "reviewed_by_name": reviewed_by_name,
         "clearance_hash": r.clearance_hash,
         "created_at": r.created_at,
         "reviewed_at": r.reviewed_at,
@@ -43,6 +56,7 @@ def _report_dict(r: ITSecurityReport) -> dict:
 @router.post("/agents/{agent_id}/security-scan")
 async def trigger_security_scan(
     agent_id: str,
+    req: SubmitITReviewRequest | None = None,
     user: User = Depends(require_legal_accepted),
     org: Organization = Depends(get_current_org),
     db: AsyncSession = Depends(get_db),
@@ -59,8 +73,16 @@ async def trigger_security_scan(
     version = (
         await db.execute(select(AgentVersion).where(AgentVersion.id == agent.active_version_id))
     ).scalar_one()
-    report = await run_it_security_audit(db, org=org, user=user, agent=agent, version=version)
-    return _report_dict(report)
+    report = await run_it_security_audit(
+        db,
+        org=org,
+        user=user,
+        agent=agent,
+        version=version,
+        builder_note=req.builder_note if req else "",
+        assigned_to_user_id=req.assigned_to_user_id if req else None,
+    )
+    return _report_dict(report, agent_name=agent.name, requested_by_name=user.full_name)
 
 
 @router.get("/security-reports")
@@ -75,7 +97,32 @@ async def list_security_reports(
             .order_by(desc(ITSecurityReport.created_at))
         )
     ).scalars().all()
-    return [_report_dict(r) for r in rows]
+    if not rows:
+        return []
+    users_map = {
+        u.id: u.full_name
+        for u in (await db.execute(select(User).where(User.org_id == user.org_id))).scalars().all()
+    }
+    agents_map = {
+        a.id: a.name
+        for a in (
+            await db.execute(select(AgentDefinition).where(AgentDefinition.org_id == user.org_id))
+        ).scalars().all()
+    }
+    return [
+        _report_dict(
+            r,
+            agent_name=agents_map.get(r.agent_id),
+            requested_by_name=users_map.get(r.requested_by) if r.requested_by else None,
+            assigned_to_name=(
+                users_map.get(r.assigned_to_user_id)
+                if getattr(r, "assigned_to_user_id", None)
+                else None
+            ),
+            reviewed_by_name=users_map.get(r.reviewed_by) if r.reviewed_by else None,
+        )
+        for r in rows
+    ]
 
 
 @router.post("/security-reports/{report_id}/decide")
